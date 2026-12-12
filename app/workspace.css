@@ -469,6 +469,53 @@ textarea::placeholder {color:var(--faint)}
   scrollbar-width:thin;
   scrollbar-color:var(--line-strong) transparent;
 }
+/* 思考过程折叠块（模型 reasoning_content，有内容才渲染；颜色全部走主题变量，自动适配暗色） */
+.reasoning {
+  max-width:70ch;
+  margin:2px 0 12px;
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--rail);
+  overflow:hidden;
+}
+.reasoning > summary {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:9px 13px;
+  cursor:pointer;
+  list-style:none;
+  user-select:none;
+  color:var(--muted);
+  font-size:.82rem;
+  font-weight:550;
+}
+.reasoning > summary::-webkit-details-marker {display:none}
+.reasoning > summary::before {
+  content:"";
+  flex:none;
+  width:7px;
+  height:7px;
+  margin-left:2px;
+  border-right:1.6px solid currentColor;
+  border-bottom:1.6px solid currentColor;
+  transform:rotate(-45deg);
+  transition:transform .18s ease;
+}
+.reasoning[open] > summary::before {transform:rotate(45deg)}
+.reasoning > summary:hover {color:var(--accent-ink)}
+.reasoning-body {
+  max-height:320px;
+  overflow:auto;
+  padding:2px 14px 12px 28px;
+  color:var(--muted);
+  font-size:.84rem;
+  line-height:1.7;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  scrollbar-width:thin;
+  scrollbar-color:var(--line-strong) transparent;
+}
 .message.user {
   width:fit-content;
   max-width:min(88%,620px);

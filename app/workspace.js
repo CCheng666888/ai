@@ -5,7 +5,7 @@ const words = en ? {
   newChat:'New chat', recent:'Recent chats', tester:'Beta account', web:'Web', help:'Help', greeting:'What’s on your mind?',
   shortcut:'Shift + Enter for a new line', privacy:'Chark processes your messages and saves chats to your account so you can review or delete them in the sidebar. They are hidden after sign-out.',
   empty:'Your chats will appear here.', prompt:'Message Chark…', send:'Send message', stop:'Stop reply',
-  menu:'Open sidebar', close:'Close sidebar', logout:'Sign out', you:'You', thinking:'Chark is thinking…',
+  menu:'Open sidebar', close:'Close sidebar', logout:'Sign out', you:'You', thinking:'Chark is thinking…', reasoning:'Thought process',
   signin:'Sign in with email', gate:'Sign in with your invited email to use Chark Web.',
   wait:'Checking your session…', closed:'Email registration for invited testers opens December 12.',
   access:'This email does not currently have web beta access.', unavailable:'Chark could not reply. Try switching to 1.4 or 1.3 in the lower-left, then resend. Your message is kept.',
@@ -24,7 +24,7 @@ const words = en ? {
   newChat:'新对话', recent:'最近对话', tester:'内测账号', web:'网页端', help:'帮助', greeting:'今天想聊些什么？',
   shortcut:'Shift + Enter 换行', privacy:'消息由 Chark 服务处理，对话会按你的账号保存在云端，可在侧栏回看或删除；退出登录后本页不再显示。',
   empty:'你的对话会出现在这里。', prompt:'把你的问题交给 Chark…', send:'发送消息', stop:'停止回复',
-  menu:'打开侧栏', close:'关闭侧栏', logout:'退出登录', you:'你', thinking:'Chark 正在思考…',
+  menu:'打开侧栏', close:'关闭侧栏', logout:'退出登录', you:'你', thinking:'Chark 正在思考…', reasoning:'思考过程',
   signin:'邮箱登录', gate:'使用受邀邮箱登录，即可进入 Chark 网页端。',
   wait:'正在确认登录状态…', closed:'12 月 12 日开放受邀邮箱注册。',
   access:'此邮箱目前没有网页端内测资格。', unavailable:'Chark 暂时无法回复。可在左下角切换到 1.4 或 1.3 版本后重新发送，消息已保留。',
@@ -184,13 +184,23 @@ function renderHistory() {
   }
   if (!nav.childElementCount) nav.append(node('p',words.empty));
 }
-function message(role, content) {
+function message(role, content, reasoning, openReasoning) {
   const article = node('article',undefined,'message ' + role);
   const heading = node('h2');
   if (role === 'assistant') {
     const img = node('img'); img.alt = ''; img.src = '../assets/chark.png'; heading.append(img);
   }
   heading.append(role === 'user' ? words.you : 'Chark'); article.append(heading);
+  // 模型思考过程：有内容才显示，可折叠；最新一条助手回复默认展开，历史默认折叠
+  if (role === 'assistant' && typeof reasoning === 'string' && reasoning.trim()) {
+    const details = node('details', undefined, 'reasoning');
+    if (openReasoning) details.open = true;
+    details.append(node('summary', words.reasoning));
+    const body = node('div', undefined, 'reasoning-body');
+    body.textContent = reasoning.trim();
+    details.append(body);
+    article.append(details);
+  }
   const parts = role === 'assistant' ? content.split('```') : [content];
   parts.forEach((part,i) => {
     if (i % 2) article.append(node('pre',part.replace(/^[\w+#.-]*\r?\n/,'')));
@@ -203,7 +213,11 @@ function render() {
   $('conversation').classList.toggle('active',active);
   $('welcome').hidden = active; $('starters').hidden = active; $('transcript').hidden = !active;
   const transcript = $('transcript'); transcript.replaceChildren();
-  for (const turn of current.turns) transcript.append(message(turn.role,turn.content));
+  for (let i = 0; i < current.turns.length; i++) {
+    const turn = current.turns[i];
+    const openReasoning = turn.role === 'assistant' && i === current.turns.length - 1;
+    transcript.append(message(turn.role, turn.content, turn.reasoning, openReasoning));
+  }
   if (pending) transcript.append(message('user',current.draft.trim()));
   $('prompt').value = pending ? '' : current.draft; controls(); grow(); renderHistory();
   requestAnimationFrame(() => { transcript.scrollTop = transcript.scrollHeight; });
@@ -266,7 +280,8 @@ function contextFor(chat, text) {
     const pair = chat.turns.slice(n,n+2);
     size += pair[0].content.length + pair[1].content.length;
     if (size > 12000) break;
-    messages.unshift(...pair);
+    // 只回传正文，思考过程不进上下文，避免额外 token 膨胀
+    messages.unshift(...pair.map(m => ({ role: m.role, content: m.content })));
   }
   return messages;
 }
@@ -284,7 +299,8 @@ async function send(event) {
     if (pending !== controller) return;
     if (res.status === 401 || res.status === 403) { ++checking; gate(words[data.error] && data.error !== 'signin' ? words[data.error] : words.expired); return; }
     if (!res.ok || typeof data.text !== 'string') { notice(words[data.error] || words.unavailable, 'error'); return; }
-    chat.turns.push({role:'user',content:text},{role:'assistant',content:data.text}); chat.draft = '';
+    const reasoning = typeof data.reasoning === 'string' ? data.reasoning.slice(0,4000) : '';
+    chat.turns.push({role:'user',content:text},{role:'assistant',content:data.text,reasoning}); chat.draft = '';
     chats = [chat,...chats.filter(c => c !== chat)];
     notice(data.truncated ? words.cut : '', data.truncated ? 'cut' : '');
     $('reply-live').textContent = words.ready; save(); persistChat(chat);
