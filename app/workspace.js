@@ -5,7 +5,8 @@ const words = en ? {
   newChat:'New chat', recent:'Recent chats', tester:'Beta account', web:'Web', help:'Help', greeting:'What’s on your mind?',
   shortcut:'Shift + Enter for a new line', privacy:'Chark processes your messages and saves chats to your account so you can review or delete them in the sidebar. They are hidden after sign-out.',
   empty:'Your chats will appear here.', prompt:'Message Chark…', send:'Send message', stop:'Stop reply',
-  menu:'Open sidebar', close:'Close sidebar', logout:'Sign out', you:'You', thinking:'Chark is thinking…', reasoning:'Thought process',
+  menu:'Open sidebar', close:'Close sidebar', logout:'Sign out', you:'You', thinking:'Thinking', reasoning:'Thought process',
+  answering:'Writing a reply', retrying:'Retrying', seconds:'s',
   signin:'Sign in with email', gate:'Sign in with your invited email to use Chark Web.',
   wait:'Checking your session…', closed:'Email registration for invited testers opens December 12.',
   access:'This email does not currently have web beta access.', unavailable:'Chark could not reply. Try switching to 1.4 or 1.3 in the lower-left, then resend. Your message is kept.',
@@ -24,7 +25,8 @@ const words = en ? {
   newChat:'新对话', recent:'最近对话', tester:'内测账号', web:'网页端', help:'帮助', greeting:'今天想聊些什么？',
   shortcut:'Shift + Enter 换行', privacy:'消息由 Chark 服务处理，对话会按你的账号保存在云端，可在侧栏回看或删除；退出登录后本页不再显示。',
   empty:'你的对话会出现在这里。', prompt:'把你的问题交给 Chark…', send:'发送消息', stop:'停止回复',
-  menu:'打开侧栏', close:'关闭侧栏', logout:'退出登录', you:'你', thinking:'Chark 正在思考…', reasoning:'思考过程',
+  menu:'打开侧栏', close:'关闭侧栏', logout:'退出登录', you:'你', thinking:'正在思考', reasoning:'思考过程',
+  answering:'正在回答', retrying:'正在重试', seconds:' 秒',
   signin:'邮箱登录', gate:'使用受邀邮箱登录，即可进入 Chark 网页端。',
   wait:'正在确认登录状态…', closed:'12 月 12 日开放受邀邮箱注册。',
   access:'此邮箱目前没有网页端内测资格。', unavailable:'Chark 暂时无法回复。可在左下角切换到 1.4 或 1.3 版本后重新发送，消息已保留。',
@@ -128,7 +130,12 @@ function drawer(open) {
   if (open) $('close-rail').focus();
 }
 function cancel() {
-  if (pending) { pending.abort(); pending = null; }
+  if (pending) {
+    pending.controller.abort();
+    pending.dispose();
+    pending = null;
+    $('reply-live').textContent = '';
+  }
 }
 function gate(message, clear = true) {
   cancel(); drawer(false); workspace = ''; chats = []; current = null;
@@ -184,6 +191,12 @@ function renderHistory() {
   }
   if (!nav.childElementCount) nav.append(node('p',words.empty));
 }
+function reasoningPanel(value, open) {
+  const details = node('details', undefined, 'reasoning');
+  details.open = open;
+  details.append(node('summary', words.reasoning), node('div', value, 'reasoning-body'));
+  return details;
+}
 function message(role, content, reasoning, openReasoning) {
   const article = node('article',undefined,'message ' + role);
   const heading = node('h2');
@@ -193,20 +206,121 @@ function message(role, content, reasoning, openReasoning) {
   heading.append(role === 'user' ? words.you : 'Chark'); article.append(heading);
   // 模型思考过程：有内容才显示，可折叠；最新一条助手回复默认展开，历史默认折叠
   if (role === 'assistant' && typeof reasoning === 'string' && reasoning.trim()) {
-    const details = node('details', undefined, 'reasoning');
-    if (openReasoning) details.open = true;
-    details.append(node('summary', words.reasoning));
-    const body = node('div', undefined, 'reasoning-body');
-    body.textContent = reasoning.trim();
-    details.append(body);
-    article.append(details);
+    article.append(reasoningPanel(reasoning.trim(), openReasoning));
   }
+  appendContent(article, role, content);
+  return article;
+}
+function appendContent(article, role, content) {
   const parts = role === 'assistant' ? content.split('```') : [content];
   parts.forEach((part,i) => {
     if (i % 2) article.append(node('pre',part.replace(/^[\w+#.-]*\r?\n/,'')));
     else if (part) article.append(node('p',part));
   });
-  return article;
+}
+function nearBottom(el) {
+  return el.scrollHeight - el.scrollTop - el.clientHeight < 36;
+}
+function liveReply() {
+  const controller = new AbortController();
+  const article = message('assistant', '');
+  const progress = node('span', undefined, 'progress');
+  const phase = node('span'), elapsed = node('span', undefined, 'elapsed');
+  const dots = node('span', undefined, 'dots');
+  dots.append(node('i'), node('i'), node('i'));
+  progress.append(dots, phase, elapsed);
+  article.querySelector('h2').append(progress);
+  const details = reasoningPanel('', true), body = details.lastElementChild;
+  const answer = node('div', undefined, 'live-answer');
+  details.hidden = true;
+  article.append(details, answer);
+  const start = performance.now();
+  function tick() {
+    elapsed.textContent = Math.floor((performance.now() - start) / 1000) + words.seconds;
+  }
+  function setPhase(value) {
+    if (phase.textContent === value) return;
+    phase.textContent = value;
+    $('reply-live').textContent = 'Chark ' + value;
+  }
+  tick();
+  setPhase(words.thinking);
+  const timer = setInterval(tick, 1000);
+  let frame = 0, lastText = '';
+  function paint({ text, reasoning }) {
+    frame = 0;
+    const transcript = $('transcript');
+    const follow = nearBottom(transcript), followThought = nearBottom(body);
+    const previous = body.textContent;
+    if (previous !== reasoning) {
+      details.hidden = !reasoning.trim();
+      if (previous && reasoning.startsWith(previous)) body.firstChild.appendData(reasoning.slice(previous.length));
+      else body.textContent = reasoning;
+      if (details.open && followThought) body.scrollTop = body.scrollHeight;
+    }
+    if (lastText !== text) {
+      // 普通正文追加到原来的文本节点，避免每个片段都打断选中和阅读。
+      if (lastText && text.startsWith(lastText) && !text.includes('```')) {
+        answer.firstChild.firstChild.appendData(text.slice(lastText.length));
+      } else {
+        answer.replaceChildren();
+        appendContent(answer, 'assistant', text);
+      }
+      lastText = text;
+    }
+    if (follow) transcript.scrollTop = transcript.scrollHeight;
+  }
+  return {
+    controller, article,
+    update(data, retry) {
+      setPhase(retry ? words.retrying : data.text.trim() ? words.answering : words.thinking);
+      if (!frame) frame = requestAnimationFrame(() => paint(data));
+    },
+    dispose() {
+      clearInterval(timer);
+      cancelAnimationFrame(frame);
+      answer.classList.remove('live-answer');
+      progress.remove();
+    },
+    finish(data) {
+      this.dispose();
+      paint(data);
+      if (details.hidden) details.remove();
+    }
+  };
+}
+
+// 旧版 Worker 和登录、输入等错误仍返回普通 JSON。流必须收到 done 才能写入历史。
+async function readReply(response, live) {
+  if (!response.headers.get('Content-Type')?.includes('application/x-ndjson')) return response.json();
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  const data = { text:'', reasoning:'' };
+  let buffer = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done || pending !== live) throw new Error('incomplete reply');
+      buffer += decoder.decode(value, {stream:true});
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (event.type === 'error') return { error:event.error };
+        if (event.type === 'done') return { ...data, ...event };
+        if (event.type === 'retry') {
+          data.text = data.reasoning = '';
+        } else if (event.type === 'reasoning') {
+          data.reasoning = (data.reasoning + event.delta).slice(0,4000);
+        } else if (event.type === 'text') {
+          data.text += event.delta;
+        } else continue;
+        live.update(data, event.type === 'retry');
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
 }
 function render() {
   const active = current.turns.length > 0 || !!pending;
@@ -215,10 +329,10 @@ function render() {
   const transcript = $('transcript'); transcript.replaceChildren();
   for (let i = 0; i < current.turns.length; i++) {
     const turn = current.turns[i];
-    const openReasoning = turn.role === 'assistant' && i === current.turns.length - 1;
+    const openReasoning = !pending && turn.role === 'assistant' && i === current.turns.length - 1;
     transcript.append(message(turn.role, turn.content, turn.reasoning, openReasoning));
   }
-  if (pending) transcript.append(message('user',current.draft.trim()));
+  if (pending) transcript.append(message('user',current.draft.trim()), pending.article);
   $('prompt').value = pending ? '' : current.draft; controls(); grow(); renderHistory();
   requestAnimationFrame(() => { transcript.scrollTop = transcript.scrollHeight; });
 }
@@ -228,10 +342,12 @@ function selectChat(chat) {
 }
 // ── 服务端聊天记录：登录后拉取，每轮成功后保存，可删除（按账号隔离）──
 async function syncHistory() {
+  const key = workspace;
   try {
     const res = await fetch(api + 'history', { credentials: 'include', cache: 'no-store' });
     if (!res.ok) return;
     const data = await res.json();
+    if (!workspace || workspace !== key) return;
     const server = Array.isArray(data.chats) ? data.chats : [];
     const byId = new Map(chats.map(c => [c.id, c]));
     const merged = [];
@@ -266,7 +382,11 @@ async function deleteChat(chat) {
   if (!window.confirm(words.deleteConfirm)) return;
   const id = chat.id;
   chats = chats.filter(c => c !== chat);
-  if (current === chat) current = chats[0] || blankChat();
+  if (current === chat) {
+    cancel();
+    if (!chats.length) chats.push(blankChat());
+    current = chats[0];
+  }
   render(); save();
   try {
     const res = await fetch(api + 'history/' + encodeURIComponent(id), { method: 'DELETE', credentials: 'include' });
@@ -290,22 +410,29 @@ async function send(event) {
   if (pending) { cancel(); notice(words.stopped); render(); return; }
   const text = $('prompt').value.trim();
   if (!text || !current) return;
-  const chat = current, controller = new AbortController();
-  pending = controller; chat.draft = text; save(); render(); notice(words.thinking, 'thinking');
+  const chat = current, live = liveReply();
+  pending = live; chat.draft = text; save(); notice(''); render();
   try {
-    const res = await fetch(api + 'chat', {method:'POST',credentials:'include',signal:controller.signal,
-      headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:contextFor(chat,text),model:modelVersion})});
-    const data = await res.json();
-    if (pending !== controller) return;
+    const res = await fetch(api + 'chat', {method:'POST',credentials:'include',signal:live.controller.signal,
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({messages:contextFor(chat,text),model:modelVersion,stream:true})});
+    const data = await readReply(res, live);
+    if (pending !== live) return;
     if (res.status === 401 || res.status === 403) { ++checking; gate(words[data.error] && data.error !== 'signin' ? words[data.error] : words.expired); return; }
-    if (!res.ok || typeof data.text !== 'string') { notice(words[data.error] || words.unavailable, 'error'); return; }
-    const reasoning = typeof data.reasoning === 'string' ? data.reasoning.slice(0,4000) : '';
-    chat.turns.push({role:'user',content:text},{role:'assistant',content:data.text,reasoning}); chat.draft = '';
+    if (!res.ok || typeof data.text !== 'string' || !data.text.trim()) { notice(words[data.error] || words.unavailable, 'error'); return; }
+    data.text = data.text.trim();
+    data.reasoning = typeof data.reasoning === 'string' ? data.reasoning.trim().slice(0,4000) : '';
+    live.finish(data);
+    pending = null;
+    chat.turns.push({role:'user',content:text},{role:'assistant',content:data.text,reasoning:data.reasoning}); chat.draft = '';
     chats = [chat,...chats.filter(c => c !== chat)];
+    controls(); renderHistory();
     notice(data.truncated ? words.cut : '', data.truncated ? 'cut' : '');
     $('reply-live').textContent = words.ready; save(); persistChat(chat);
-  } catch { if (pending === controller) notice(words.unavailable, 'error'); }
-  finally { if (pending === controller) { pending = null; render(); if (!mobile.matches) $('prompt').focus(); } }
+    if (!mobile.matches) $('prompt').focus({preventScroll:true});
+  } catch { if (pending === live) notice(words.unavailable, 'error'); }
+  finally {
+    if (pending === live) { cancel(); render(); if (!mobile.matches) $('prompt').focus(); }
+  }
 }
 $('new').onclick = () => {
   let chat = chats.find(c => !c.turns.length && !c.draft.trim());
